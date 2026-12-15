@@ -180,8 +180,13 @@ def encode_mp3(chunks, sample_rate: int, num_channels: int, output_path: str):
         for chunk in chunks:
             # ffmpeg expects interleaved float32: (channels, frames) -> (frames, channels)
             proc.stdin.write(np.ascontiguousarray(chunk.T, dtype=np.float32).tobytes())
+    except BrokenPipeError:
+        pass  # ffmpeg exited early; its exit code is reported below
     finally:
-        proc.stdin.close()
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
         rc = proc.wait()
     if rc != 0:
         raise RuntimeError(f"ffmpeg exited with code {rc}")
@@ -640,5 +645,6 @@ if __name__ == "__main__":
 
     try:
         run(args.input, output, mode=args.mode, audio_track=args.audio_track)
-    except (ValueError, RuntimeError, subprocess.CalledProcessError) as e:
+    except (ValueError, RuntimeError, FileNotFoundError,
+            subprocess.CalledProcessError) as e:
         sys.exit(f"process-mix: error: {e}")

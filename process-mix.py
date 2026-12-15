@@ -173,14 +173,13 @@ def encode_mp3(chunks, sample_rate: int, num_channels: int, output_path: str,
           f"{LIMIT_OVERSAMPLE}x oversampled, "
           f"{LIMIT_ATTACK_MS} ms attack, {LIMIT_RELEASE_MS} ms release")
     print(f"  Format    : MP3, 320 kbps")
-    print(f"  Output    : {output_path}")
 
     ffmpeg_cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
         "-f", "f32le", "-ar", str(sample_rate), "-ac", str(num_channels),
         "-i", "pipe:0",
         "-af", limiter_filter(sample_rate),
-        "-c:a", "libmp3lame", "-b:a", "320k",
+        "-c:a", "libmp3lame", "-b:a", "320k", "-f", "mp3",
         output_path,
     ]
     proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
@@ -202,9 +201,22 @@ def encode_mp3(chunks, sample_rate: int, num_channels: int, output_path: str,
 
 
 def limit_and_encode(make_chunks, sample_rate: int, num_channels: int, output_path: str):
-    """Encode the MP3 through the limiter and measure it. While its loudness
-    is off target, re-encode with the shortfall added as a gain trim.
+    """Encode the MP3 to `output_path` + ".partial" and rename it into place
+    once encoding finishes, so a failed run leaves an earlier output intact.
     `make_chunks(trim_lin)` returns a fresh chunk iterator scaled by trim_lin."""
+    partial_path = output_path + ".partial"
+    print(f"\n  Encoding to {partial_path}")
+    try:
+        _encode_to_target(make_chunks, sample_rate, num_channels, partial_path)
+        os.replace(partial_path, output_path)
+    finally:
+        if os.path.exists(partial_path):
+            os.remove(partial_path)
+
+
+def _encode_to_target(make_chunks, sample_rate: int, num_channels: int, output_path: str):
+    """Encode the MP3 through the limiter and measure it. While its loudness
+    is off target, re-encode with the shortfall added as a gain trim."""
     trim_db = 0.0
     for attempt in range(1, LOUDNESS_MAX_PASSES + 1):
         chunks = make_chunks(10.0 ** (trim_db / 20.0))

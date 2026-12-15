@@ -278,7 +278,8 @@ def audio_tracks(video_path: str) -> list:
 
 def extract_audio(video_path: str, wav_path: str, track: int = 1):
     """Extract audio track `track` (1-based, as OBS numbers them) from a video
-    file to a 16-bit WAV at the source sample rate. No processing is applied."""
+    file to a 32-bit float WAV at the source sample rate. No processing is
+    applied. A WAV over 4 GB is written as RF64."""
     section("EXTRACT AUDIO")
     tracks = audio_tracks(video_path)
     if not tracks:
@@ -295,7 +296,7 @@ def extract_audio(video_path: str, wav_path: str, track: int = 1):
     subprocess.run(
         ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
          "-i", video_path, "-map", f"0:a:{track - 1}", "-vn",
-         "-c:a", "pcm_s16le", wav_path],
+         "-c:a", "pcm_f32le", "-rf64", "auto", wav_path],
         check=True,
     )
     print(f"  WAV size  : {os.path.getsize(wav_path) / (1024 ** 3):.2f} GB")

@@ -56,7 +56,7 @@ Examples:
 
 ## Processing chain
 
-1. **Extract** (video only): the chosen audio track is copied to a temporary 16-bit WAV with ffmpeg. It is deleted when the run finishes, even if it fails.
+1. **Extract** (video only): the chosen audio track is copied to a temporary 32-bit float WAV with ffmpeg. It is deleted when the run finishes, even if it fails.
 2. **EQ**: high-pass at 30 Hz, cut at 275 Hz, "air" boost at 11 kHz.
 3. **Multiband compression**: low, mid and high bands compressed independently.
 4. **Loudness normalization**: the whole mix is turned up or down to -14 LUFS.

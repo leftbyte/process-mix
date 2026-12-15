@@ -10,6 +10,7 @@ track of a video file (MP4, MOV, MKV - the audio is extracted with ffmpeg first)
   3. Loudness  - Normalize to -14 LUFS
   4. Limiting  - Lookahead peak limiter (ffmpeg alimiter) so the MP3 stays under -1.0 dBTP
   5. Export    - 320 kbps MP3, then the MP3 itself is measured (LUFS + true peak)
+                 and re-encoded with a gain trim while it is off target
 
 Usage:
     python process-mix.py input.mp4                # writes input.mp3 next to it
@@ -108,6 +109,11 @@ LIMIT_RELEASE_MS    = 100.0    # Time to let go after clamping down
 
 # Loudness Normalization
 TARGET_LUFS         = -14.0    # Target integrated loudness (-14 LUFS for SoundCloud/Mixcloud)
+# The limiter lowers loudness when it turns peaks down, so the MP3 is measured
+# after encoding and re-encoded with a gain trim until it lands on target.
+LOUDNESS_TOLERANCE_DB = 0.5    # Accept the MP3 when it is this close to TARGET_LUFS
+LOUDNESS_MAX_PASSES   = 3      # Most encodes to try
+LOUDNESS_MAX_TRIM_DB  = 6.0    # Largest extra gain the trim may add into the limiter
 
 # ---------------------------------------------
 # HELPER: Butterworth band-split filters
@@ -156,10 +162,12 @@ def limiter_filter(sample_rate: int) -> str:
             f"aresample={sample_rate}")
 
 
-def encode_mp3(chunks, sample_rate: int, num_channels: int, output_path: str):
+def encode_mp3(chunks, sample_rate: int, num_channels: int, output_path: str,
+               trim_db: float = 0.0, attempt: int = 1):
     """Pipe float32 (channels, frames) chunks through the limiter into a
     320 kbps MP3."""
-    section("LIMITER + EXPORT")
+    section(f"LIMITER + EXPORT (pass {attempt})")
+    print(f"  Gain trim : {trim_db:+.2f} dB")
     print(f"  Limiter   : ffmpeg alimiter, limit {LIMIT_CEILING_DB - LIMIT_HEADROOM_DB:.1f} dBFS "
           f"({LIMIT_CEILING_DB} dBTP ceiling - {LIMIT_HEADROOM_DB} dB headroom), "
           f"{LIMIT_OVERSAMPLE}x oversampled, "
@@ -193,9 +201,30 @@ def encode_mp3(chunks, sample_rate: int, num_channels: int, output_path: str):
     print(f"  File size : {os.path.getsize(output_path) / (1024 * 1024):.1f} MB")
 
 
+def limit_and_encode(make_chunks, sample_rate: int, num_channels: int, output_path: str):
+    """Encode the MP3 through the limiter and measure it. While its loudness
+    is off target, re-encode with the shortfall added as a gain trim.
+    `make_chunks(trim_lin)` returns a fresh chunk iterator scaled by trim_lin."""
+    trim_db = 0.0
+    for attempt in range(1, LOUDNESS_MAX_PASSES + 1):
+        chunks = make_chunks(10.0 ** (trim_db / 20.0))
+        encode_mp3(chunks, sample_rate, num_channels, output_path, trim_db, attempt)
+        lufs = check_output(output_path)
+        if lufs is None or abs(TARGET_LUFS - lufs) <= LOUDNESS_TOLERANCE_DB:
+            return
+        new_trim_db = min(trim_db + TARGET_LUFS - lufs, LOUDNESS_MAX_TRIM_DB)
+        if attempt == LOUDNESS_MAX_PASSES or new_trim_db == trim_db:
+            break
+        print(f"  Re-encoding with a {new_trim_db:+.2f} dB gain trim")
+        trim_db = new_trim_db
+    print(f"  !!  Loudness is {lufs - TARGET_LUFS:+.1f} dB off target "
+          f"(gain trim {trim_db:+.2f} dB, limit {LOUDNESS_MAX_TRIM_DB:+.1f} dB)")
+
+
 def check_output(output_path: str):
     """Measure the finished MP3 (integrated loudness and true peak, via
-    ffmpeg's EBU R128 meter) so the log reports what was actually delivered."""
+    ffmpeg's EBU R128 meter) so the log reports what was actually delivered.
+    Returns the integrated loudness, or None when it cannot be measured."""
     section("OUTPUT CHECK (measured on the MP3)")
     result = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", "-i", output_path,
@@ -207,14 +236,13 @@ def check_output(output_path: str):
     peak = re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", summary)
     if not (lufs and peak):
         print("  !!  Could not measure the output")
-        return
+        return None
     lufs, peak = float(lufs.group(1)), float(peak.group(1))
     print(f"  Integrated loudness : {lufs:.1f} LUFS  (target {TARGET_LUFS})")
     print(f"  True peak           : {peak:.1f} dBTP  (ceiling {LIMIT_CEILING_DB})")
-    if abs(lufs - TARGET_LUFS) > 1.0:
-        print(f"  !!  Loudness is {lufs - TARGET_LUFS:+.1f} dB off target")
     if peak > LIMIT_CEILING_DB:
         print(f"  !!  True peak is over the ceiling - raise LIMIT_HEADROOM_DB")
+    return lufs
 
 
 # ---------------------------------------------
@@ -398,14 +426,14 @@ def process_mix_streaming(input_path: str, output_path: str):
     print(f"  Gain adjustment     : {loudness_delta:+.2f} dB  (linear x{gain_lin:.4f})")
 
     # -- Pass 2: apply gain, pipe PCM through the limiter to ffmpeg -> MP3 --
-    def gained_chunks():
+    def gained_chunks(trim_lin):
         frames_done = 0
         next_progress = progress_every
         for start in range(0, total_frames, STREAMING_CHUNK_FRAMES):
             end = min(start + STREAMING_CHUNK_FRAMES, total_frames)
             # Copy out of memmap so we can mutate freely
             chunk = np.array(measure_view[:, start:end], dtype=np.float32)
-            chunk *= gain_lin
+            chunk *= gain_lin * trim_lin
             yield chunk
             frames_done += chunk.shape[1]
             if frames_done >= next_progress:
@@ -414,7 +442,7 @@ def process_mix_streaming(input_path: str, output_path: str):
                 next_progress += progress_every
 
     try:
-        encode_mp3(gained_chunks(), sample_rate, num_channels, output_path)
+        limit_and_encode(gained_chunks, sample_rate, num_channels, output_path)
     finally:
         del measure_view
         del out_memmap
@@ -423,8 +451,6 @@ def process_mix_streaming(input_path: str, output_path: str):
             print(f"  Removed temp: {memmap_path}")
         except OSError as e:
             print(f"  !!  Could not remove temp file {memmap_path}: {e}")
-
-    check_output(output_path)
 
     section("DONE")
     print(f"  Output saved to: {output_path}\n")
@@ -602,10 +628,10 @@ def process_mix_full(input_path: str, output_path: str):
 
     # Limiting happens in the encoder pipe, after normalization, to catch any
     # peaks pushed over the ceiling. Chunks avoid a second full-size copy.
-    chunks = (audio[:, s:s + STREAMING_CHUNK_FRAMES]
-              for s in range(0, audio.shape[1], STREAMING_CHUNK_FRAMES))
-    encode_mp3(chunks, sample_rate, audio.shape[0], output_path)
-    check_output(output_path)
+    def make_chunks(trim_lin):
+        return (audio[:, s:s + STREAMING_CHUNK_FRAMES] * trim_lin
+                for s in range(0, audio.shape[1], STREAMING_CHUNK_FRAMES))
+    limit_and_encode(make_chunks, sample_rate, audio.shape[0], output_path)
 
     section("DONE")
     print(f"  Output saved to: {output_path}\n")

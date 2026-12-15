@@ -62,7 +62,7 @@ Examples:
 4. **Loudness normalization**: the whole mix is turned up or down to -14 LUFS.
 5. **Limiter**: a lookahead peak limiter (ffmpeg `alimiter`, run at 4x the sample rate) catches any peaks pushed over the ceiling. It only turns peaks down; it adds no gain.
 6. **Export**: 320 kbps MP3.
-7. **Output check**: the finished MP3 is measured with ffmpeg's EBU R128 meter, and its loudness and true peak are printed.
+7. **Output check**: the finished MP3 is measured with ffmpeg's EBU R128 meter, and its loudness and true peak are printed. Because the limiter lowers loudness when it turns peaks down, an MP3 more than 0.5 dB off target is re-encoded with the shortfall added as a gain trim before the limiter, for up to 3 encodes.
 
 ## Reading the output check
 
@@ -74,7 +74,7 @@ The end of the log shows what was actually delivered:
   True peak           : -1.0 dBTP  (ceiling -1.0)
 ```
 
-A `!!` line appears if the loudness is more than 1 dB off target or the true peak is over the ceiling. If the peak is over, raise `LIMIT_HEADROOM_DB`.
+A `!!` line appears if the loudness of the last encode is more than 0.5 dB off target or the true peak is over the ceiling. If the peak is over, raise `LIMIT_HEADROOM_DB`.
 
 ## Default settings
 
@@ -105,6 +105,9 @@ All settings are constants at the top of `process-mix.py` and can be adjusted to
 | Setting | Constant | Value | Description |
 |---------|----------|-------|-------------|
 | Target loudness | `TARGET_LUFS` | -14.0 LUFS | SoundCloud/Mixcloud standard (Spotify uses -16) |
+| Loudness tolerance | `LOUDNESS_TOLERANCE_DB` | 0.5 dB | An MP3 this close to the target is accepted |
+| Loudness passes | `LOUDNESS_MAX_PASSES` | 3 | Most encodes tried to reach the target |
+| Largest trim | `LOUDNESS_MAX_TRIM_DB` | 6.0 dB | Most extra gain the trim may push into the limiter |
 | Ceiling | `LIMIT_CEILING_DB` | -1.0 dBTP | Highest true peak allowed in the final MP3 |
 | Headroom | `LIMIT_HEADROOM_DB` | 1.0 dB | The limiter works at -2.0 dB because MP3 encoding adds about 0.6 dB of peak |
 | Oversampling | `LIMIT_OVERSAMPLE` | 4x | Catches peaks that fall between samples |
